@@ -18,7 +18,7 @@ let peticionEnCurso: Promise<string | null> | null = null;
 const MODELOS_JERARQUIA = [
     "gemini-3.1-flash-lite-preview",
     "gemini-2.5-flash",
-    "gemini-1.5-flash"
+    "gemini-2.5-flash-lite"
 ];
 
 
@@ -53,57 +53,77 @@ export const consultarGeminiConRotacion = async (
     if (peticionEnCurso) {
         return peticionEnCurso;
     }
-
     peticionEnCurso = (async () => {
         const llaves = await obtenerLlavesGemini();
         if (llaves.length === 0) return null;
-
         let intentosPorKey = 0;
         const totalLlaves = llaves.length;
 
         while (intentosPorKey < totalLlaves) {
             const apiKeyActiva = llaves[indiceKeyActual];
             let keyAgotada = false;
-
             for (const modelName of MODELOS_JERARQUIA) {
                 if (keyAgotada) break;
-
-                const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKeyActiva}`;
+                const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
 
                 for (let intento = 1; intento <= 3; intento++) {
                     try {
                         const response = await fetch(endpoint, {
                             method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
+                            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKeyActiva },
                             body: JSON.stringify({
                                 contents: [{ parts: [{ text: prompt }] }],
                                 generationConfig: {
                                     temperature: 0.1,
                                     topP: 0.95,
-                                    maxOutputTokens: maxTokens
+                                    maxOutputTokens: maxTokens,
+                                    responseMimeType: "application/json"
                                 }
                             })
                         });
-
+                        // Modelo inexistente o retirado: pasar al siguiente modelo
                         if (response.status === 404) break;
-
-                        const data = await response.json();
+                        const data = await response.json().catch(() => null);
 
                         if (response.status === 429 || data?.error?.status === "RESOURCE_EXHAUSTED") {
                             keyAgotada = true;
                             break;
                         }
 
-                        if (response.status === 503) {
-                            const pausa = intento * 3000;
-                            await new Promise(r => setTimeout(r, pausa));
+                        // Llave inválida o sin permisos: rotar de llave
+                        const mensajeError = String(data?.error?.message || "");
+                        if (response.status === 403 || (response.status === 400 && /api key|API_KEY/i.test(mensajeError))) {
+                            keyAgotada = true;
+                            break;
+                        }
+
+                        // Errores transitorios: reintentar con pausa
+                        if ([500, 502, 503, 504].includes(response.status)) {
+                            if (intento < 3) await new Promise(r => setTimeout(r, intento * 3000));
                             continue;
                         }
 
-                        if (response.ok && data?.candidates?.[0]?.content?.parts?.[0]?.text) {
-                            const texto = data.candidates[0].content.parts[0].text;
-                            return texto.replace(/```json/g, "").replace(/```/g, "").trim();
+                        // Otros 4xx (parámetros no soportados por el modelo): siguiente modelo
+                        if (!response.ok) break;
+
+                        const candidato = data?.candidates?.[0];
+                        const partes: any[] = candidato?.content?.parts || [];
+                        // Ignorar partes de razonamiento ("thought")
+                        const texto = partes.filter(p => !p.thought && typeof p.text === "string").map(p => p.text).join("");
+                        if (!texto || candidato?.finishReason === "MAX_TOKENS") break;
+
+                        const limpio = texto.replace(/```json/gi, "").replace(/```/g, "").trim();
+                        const ini = limpio.indexOf("{");
+                        const fin = limpio.lastIndexOf("}");
+                        const json = ini !== -1 && fin > ini ? limpio.slice(ini, fin + 1) : limpio;
+
+                        // JSON inválido: probar con el siguiente modelo
+                        try {
+                            JSON.parse(json);
+                        } catch {
+                            break;
                         }
+                        return json;
 
                     } catch {
                         if (intento === 3) break;

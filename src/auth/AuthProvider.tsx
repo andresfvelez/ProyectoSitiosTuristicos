@@ -10,6 +10,17 @@ interface AuthContextType {
     cargando: boolean;
 }
 
+const CLAVE_EXP = 'sesionExp';
+const CLAVE_ACTIVIDAD = 'ultimaActividad';
+const INACTIVIDAD_MS = 5 * 60 * 1000; // requisito tuyo
+
+const cerrarSesion = async () => {
+    localStorage.removeItem(CLAVE_EXP);
+    localStorage.removeItem(CLAVE_ACTIVIDAD);
+    await auth.signOut();
+};
+
+
 const AuthContext = React.createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
@@ -37,6 +48,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
                         title: 'Sesión Expirada',
                         text: 'Tu tiempo de sesión ha caducado por seguridad. Por favor ingresa nuevamente.',
                         icon: 'warning'
+                    }).then(() => {
+                        window.location.href = '/login';
                     });
                 }
             } else {
@@ -46,7 +59,19 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
             setCargando(false);
         });
 
-        // Verificación periódica del token cada 5 min
+        // Registro de actividad del usuario
+        let ultimo = 0;
+        const registrar = () => {
+            const n = Date.now();
+            if (auth.currentUser && n - ultimo > 5000 && localStorage.getItem(CLAVE_EXP)) {
+                ultimo = n;
+                localStorage.setItem(CLAVE_ACTIVIDAD, String(n));
+            }
+        };
+        const eventos = ['mousemove', 'mousedown', 'keydown', 'scroll', 'touchstart', 'click'];
+        eventos.forEach(e => window.addEventListener(e, registrar, { passive: true }));
+
+        // Verificación periódica de vigencia del token e inactividad
         const intervaloAFK = setInterval(async () => {
             if (auth.currentUser) {
                 const esValido = await validarVigenciaToken(auth.currentUser);
@@ -57,14 +82,17 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
                         title: 'Sesión Expirada',
                         text: 'Tu tiempo límite de sesión ha caducado. Por favor ingresa nuevamente.',
                         icon: 'warning'
+                    }).then(() => {
+                        window.location.href = '/login';
                     });
                 }
             }
-        }, 5 * 60 * 1000);
+        }, 30 * 1000);
 
         return () => {
             desuscribir();
             clearInterval(intervaloAFK);
+            eventos.forEach(e => window.removeEventListener(e, registrar));
         };
     }, []);
 
@@ -74,26 +102,33 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         </AuthContext.Provider>
     );
 };
-
 export const validarVigenciaToken = async (usuario: User): Promise<boolean> => {
     try {
-        const tokenResult = await usuario.getIdTokenResult();
-        console.log("Expiración del token actual (exp):", tokenResult.expirationTime);
-        console.log("Hora del login original (auth_time):", tokenResult.authTime);
-        // Expiración calculada directamente desde la firma del JWT (propiedad exp)
-        const fechaExpiracionTokenMs = new Date(tokenResult.expirationTime).getTime();
-        const ahoraMs = Date.now();
+        let exp = Number(localStorage.getItem(CLAVE_EXP));
+        let act = Number(localStorage.getItem(CLAVE_ACTIVIDAD));
 
-        // Si la hora actual sobrepasó la fecha límite que traía el token
-        if (ahoraMs >= fechaExpiracionTokenMs) {
-            await auth.signOut();
-            return false;
+        if (!exp || !act) {
+            // Sin registro: solo es un login nuevo si el token es el original (no renovado)
+            const t = await usuario.getIdTokenResult();
+            const esLoginNuevo = new Date(t.authTime).getTime() === new Date(t.issuedAtTime).getTime();
+            if (!esLoginNuevo) {
+                await cerrarSesion();
+                return false;
+            }
+            exp = new Date(t.expirationTime).getTime();
+            act = Date.now();
+            localStorage.setItem(CLAVE_EXP, String(exp));
+            localStorage.setItem(CLAVE_ACTIVIDAD, String(act));
         }
 
+        if (Date.now() >= exp || Date.now() - act >= INACTIVIDAD_MS) {
+            await cerrarSesion();
+            return false;
+        }
         return true;
     } catch (error) {
-        console.error("Error al decodificar o validar el token JWT:", error);
-        await auth.signOut();
+        console.error("Error al validar la sesión:", error);
+        await cerrarSesion();
         return false;
     }
 };

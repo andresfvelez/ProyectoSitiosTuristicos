@@ -39,26 +39,6 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 const facebookProvider = new FacebookAuthProvider();
 
 /**
- * Valida la expiración del token JWT del usuario activo y cierra sesión si ha caducado.
- */
-export const validarVigenciaToken = async (usuario: User): Promise<boolean> => {
-    try {
-        const tokenResult = await usuario.getIdTokenResult();
-        const fechaExpiracionTokenMs = new Date(tokenResult.expirationTime).getTime();
-        const ahoraMs = Date.now();
-
-        if (ahoraMs >= fechaExpiracionTokenMs) {
-            await auth.signOut();
-            return false;
-        }
-        return true;
-    } catch {
-        await auth.signOut();
-        return false;
-    }
-};
-
-/**
  * Descifra cadenas encriptadas con algoritmo AES mediante una frase clave.
  */
 const desencriptarDatos = (data: string, key: string): string => {

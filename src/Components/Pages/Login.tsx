@@ -190,30 +190,22 @@ export default function Login() {
     const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
         event.preventDefault();
         if (!esFormularioValido) return;
-
         esLoginManualRef.current = true;
-
         try {
             const resultado = await signInWithEmailAndPassword(auth, email, password);
             const uid = resultado.user.uid;
-
             const estaPermitido = await verificarEstadoAcceso(uid);
             if (!estaPermitido) {
                 resetearCaptcha();
                 esLoginManualRef.current = false;
                 return;
             }
-
             await redirigirSegunEstadoPerfil(uid);
         } catch (error: any) {
             resetearCaptcha();
             esLoginManualRef.current = false;
-
-            if (
-                error.code === 'auth/invalid-credential' ||
-                error.code === 'auth/user-not-found' ||
-                error.code === 'auth/wrong-password'
-            ) {
+            if (error.code === 'auth/invalid-credential' || error.code === 'auth/user-not-found' || error.code === 'auth/wrong-password')
+            {
                 mostrarAlerta({
                     title: 'Credenciales incorrectas',
                     text: 'El correo electrónico o la contraseña ingresados son incorrectos.',
